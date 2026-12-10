@@ -271,10 +271,7 @@ export class TransactionService {
         } catch (err) {
             // If the block number was never read, resume from the latest block instead of marking it scanned
             const cursor = hasStartBlock ? toBlock.toString() : '';
-            // If aborted mid-RPC-call, return cursor so "Fetch More" can resume
-            if (options?.signal?.aborted) {
-                return { cursor, hasMore: true };
-            }
+            // The RPC calls do not take the signal, so this is a real failure even if the scan was aborted meanwhile
             console.error(`Error fetching ${protocol} events from ${deployment.key}:`, err);
             return { cursor, hasMore: true, error: err instanceof Error ? err.message : String(err) };
         }

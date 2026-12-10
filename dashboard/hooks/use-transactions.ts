@@ -150,6 +150,10 @@ export function useTransactions() {
     const [networkCursors, setNetworkCursors] = useState<Record<string, string>>({});
     const [networkError, setNetworkError] = useState<string | null>(null);
     const abortControllerRef = useRef<AbortController | null>(null);
+    // Bumped whenever a scan starts or is cancelled; a scan only commits results while it owns the latest id
+    const requestIdRef = useRef(0);
+    // Bumped when a scan commits or is cancelled, so an older timestamp fetch cannot mark newer rows as done
+    const timestampGenRef = useRef(0);
     const MAX_EVENTS = 1000;
 
     // Pagination state
@@ -196,6 +200,27 @@ export function useTransactions() {
         }
     }, []);
 
+    // Add fetched timestamps to the cached scan without changing its events or scan state
+    const persistTimestampsToCache = useCallback((timestamped: TransactionEvent[], targetCacheKey: string) => {
+        try {
+            const cached = localStorage.getItem(targetCacheKey);
+            if (!cached) return;
+            const cacheData: CachedData = JSON.parse(cached);
+            if (!Array.isArray(cacheData.transactions)) return;
+            const timestampMap = new Map<string, string>();
+            timestamped.forEach(tx => {
+                if (tx.timestamp) timestampMap.set(tx.transactionHash, tx.timestamp.toISOString());
+            });
+            cacheData.transactions = cacheData.transactions.map(tx => {
+                const ts = timestampMap.get(tx.transactionHash);
+                return !tx.timestamp && ts ? { ...tx, timestamp: ts } : tx;
+            });
+            localStorage.setItem(targetCacheKey, JSON.stringify(cacheData));
+        } catch (err) {
+            console.warn('Failed to persist cache:', err);
+        }
+    }, []);
+
     useEffect(() => {
         setFilters(initialFilters);
     }, [protocol]);
@@ -205,12 +230,15 @@ export function useTransactions() {
         latestAddressesRef.current = addressesKey;
         latestCacheKeyRef.current = cacheKey;
         abortControllerRef.current?.abort();
+        requestIdRef.current++;
         // Reset state for new wallet context
         setTransactions([]);
         setHasFetched(false);
         setError(null);
         setLoading(false);
+        setLoadingMore(false);
         setCurrentPage(1);
+        timestampGenRef.current++;
         setTimestampsFetched(false);
         setIsAllTransactionsFetched(false);
         setNetworkCursors({});
@@ -319,6 +347,7 @@ export function useTransactions() {
         if (timestampsFetched || fetchingTimestamps || transactions.length === 0) return;
 
         const cacheKeyAtStart = cacheKey;
+        const timestampGen = timestampGenRef.current;
         try {
             setFetchingTimestamps(true);
             const withTimestamps = await transactionService.fetchTimestampsForEvents(transactions);
@@ -338,17 +367,17 @@ export function useTransactions() {
                     return tx;
                 });
                 
-                // Update cache with timestamps using the addresses that were active at fetch start
-                persistToCache(updatedTransactions, cacheKeyAtStart, isAllTransactionsFetched, networkCursors, networkError);
                 return updatedTransactions;
             });
-            setTimestampsFetched(true);
+            // Update cache with timestamps using the addresses that were active at fetch start
+            persistTimestampsToCache(withTimestamps, cacheKeyAtStart);
+            if (timestampGenRef.current === timestampGen) setTimestampsFetched(true);
         } catch (err) {
             console.error('Error fetching timestamps:', err);
         } finally {
             setFetchingTimestamps(false);
         }
-    }, [timestampsFetched, fetchingTimestamps, transactions, cacheKey, persistToCache, isAllTransactionsFetched, networkCursors, networkError]);
+    }, [timestampsFetched, fetchingTimestamps, transactions, cacheKey, persistTimestampsToCache]);
 
     // When sort changes to timestamp, auto-fetch timestamps if not already done
     const changeSortBy = useCallback((newSortBy: SortBy) => {
@@ -386,12 +415,12 @@ export function useTransactions() {
                 return tx;
             });
             
-            persistToCache(updatedTransactions, cacheKeyAtStart, isAllTransactionsFetched, networkCursors, networkError);
             return updatedTransactions;
         });
+        persistTimestampsToCache(withTimestamps, cacheKeyAtStart);
 
         return withTimestamps;
-    }, [persistToCache, isAllTransactionsFetched, networkCursors, networkError]);
+    }, [persistTimestampsToCache]);
 
     const changeSortDirection = useCallback((newDir: SortDirection) => {
         setSortDirection(newDir);
@@ -402,8 +431,11 @@ export function useTransactions() {
         const requestAddresses = latestAddressesRef.current;
         const requestCacheKey = latestCacheKeyRef.current;
         const requestProtocol = protocol;
+        const requestId = ++requestIdRef.current;
+        const isCurrentRequest = () => requestIdRef.current === requestId && latestCacheKeyRef.current === requestCacheKey;
         try {
             setLoading(true);
+            setLoadingMore(false);
             setError(null);
             setIsAllTransactionsFetched(false);
             setNetworkCursors({});
@@ -423,7 +455,7 @@ export function useTransactions() {
                 requestProtocol,
                 requestAddresses ? requestAddresses.split(',') : undefined,
                 (chunk) => {
-                    if (latestCacheKeyRef.current !== requestCacheKey) return;
+                    if (!isCurrentRequest()) return;
                     currentEvents = [...currentEvents, ...chunk];
                     if (currentEvents.length >= MAX_EVENTS) {
                         currentEvents = currentEvents.slice(0, MAX_EVENTS);
@@ -437,8 +469,11 @@ export function useTransactions() {
                 { signal: abortController.signal }
             );
 
-            if (latestCacheKeyRef.current !== requestCacheKey) return;
+            if (!isCurrentRequest()) return;
 
+            // The refresh result replaces the old rows even when no chunk arrived
+            setTransactions(currentEvents);
+            setHasFetched(true);
             const newCursors: Record<string, string> = {};
             for (const [key, res] of Object.entries(cursors)) {
                 newCursors[key] = res.cursor;
@@ -449,13 +484,14 @@ export function useTransactions() {
             const allScanned = Object.values(cursors).every(c => c.cursor === '0');
             setIsAllTransactionsFetched(allScanned);
 
+            timestampGenRef.current++;
             setTimestampsFetched(false);
             persistToCache(currentEvents, requestCacheKey, allScanned, newCursors, fetchError);
         } catch (err) {
             console.error('Error fetching transactions:', err);
-            setError(err instanceof Error ? err.message : 'Failed to fetch transactions');
+            if (isCurrentRequest()) setError(err instanceof Error ? err.message : 'Failed to fetch transactions');
         } finally {
-            setLoading(false);
+            if (requestIdRef.current === requestId) setLoading(false);
         }
     };
 
@@ -464,8 +500,11 @@ export function useTransactions() {
         const requestAddresses = latestAddressesRef.current;
         const requestCacheKey = latestCacheKeyRef.current;
         const requestProtocol = protocol;
+        const requestId = ++requestIdRef.current;
+        const isCurrentRequest = () => requestIdRef.current === requestId && latestCacheKeyRef.current === requestCacheKey;
         try {
             setLoadingMore(true);
+            setLoading(false);
             setError(null);
 
             if (abortControllerRef.current) {
@@ -482,7 +521,7 @@ export function useTransactions() {
                 requestProtocol,
                 requestAddresses ? requestAddresses.split(',') : undefined,
                 (chunk) => {
-                    if (latestCacheKeyRef.current !== requestCacheKey) return;
+                    if (!isCurrentRequest()) return;
                     newEvents = [...newEvents, ...chunk];
                     if (newEvents.length >= MAX_EVENTS) {
                         newEvents = newEvents.slice(0, MAX_EVENTS);
@@ -494,7 +533,7 @@ export function useTransactions() {
                 { signal: abortController.signal, cursors: networkCursors }
             );
 
-            if (latestCacheKeyRef.current !== requestCacheKey) return;
+            if (!isCurrentRequest()) return;
 
             const newCursors: Record<string, string> = {};
             for (const [key, res] of Object.entries(cursors)) {
@@ -506,22 +545,27 @@ export function useTransactions() {
             const allScanned = Object.values(cursors).every(c => c.cursor === '0');
             setIsAllTransactionsFetched(allScanned);
 
+            timestampGenRef.current++;
             setTimestampsFetched(false);
 
             setTransactions(prev => {
-                persistToCache(prev, requestCacheKey, allScanned, newCursors, fetchError);
+                if (requestIdRef.current === requestId) persistToCache(prev, requestCacheKey, allScanned, newCursors, fetchError);
                 return prev;
             });
 
         } catch (err) {
             console.error('Error fetching more transactions:', err);
-            setError(err instanceof Error ? err.message : 'Failed to fetch more transactions');
+            if (isCurrentRequest()) setError(err instanceof Error ? err.message : 'Failed to fetch more transactions');
         } finally {
-            setLoadingMore(false);
+            if (requestIdRef.current === requestId) setLoadingMore(false);
         }
     };
 
     const clearCache = () => {
+        abortControllerRef.current?.abort();
+        requestIdRef.current++;
+        setLoading(false);
+        setLoadingMore(false);
         localStorage.removeItem(cacheKey);
         setTransactions([]);
         setHasFetched(false);
@@ -529,6 +573,7 @@ export function useTransactions() {
         setNetworkCursors({});
         setNetworkError(null);
         setCurrentPage(1);
+        timestampGenRef.current++;
         setTimestampsFetched(false);
     };
 
