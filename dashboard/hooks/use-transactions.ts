@@ -6,11 +6,11 @@ import { transactionService } from '@/lib/transaction-service';
 import type { TransactionEvent, NetworkCursorResult } from '@/lib/transaction-service';
 import { useWallet } from './use-wallet';
 import { useProtocol } from './use-protocol';
-import { DEFAULT_PROTOCOL } from '@/lib/config';
+import { DEFAULT_PROTOCOL, NETWORKS, PROTOCOLS } from '@/lib/config';
 import type { Protocol } from '@/lib/config';
 
 // Cache transactions in localStorage
-const CACHE_KEY = 'stablepay_transactions';
+const CACHE_KEY = 'stablepay_transactions_v2';
 
 const getCacheKey = (protocol: Protocol, addressesKey: string) => {
     const base = protocol === DEFAULT_PROTOCOL ? CACHE_KEY : `${CACHE_KEY}_${protocol}`;
@@ -81,6 +81,7 @@ interface CachedData {
     timestamp: number; // cache creation time
     isAllTransactionsFetched?: boolean;
     networkCursors?: Record<string, string>;
+    networkError?: string | null;
 }
 
 export const sortTransactions = (txs: TransactionEvent[], sortBy: SortBy, sortDirection: SortDirection) => {
@@ -121,6 +122,14 @@ export const sortTransactions = (txs: TransactionEvent[], sortBy: SortBy, sortDi
     return sorted;
 };
 
+// Message naming the networks that could not be scanned, or null if all succeeded
+export const getNetworkError = (protocol: Protocol, cursors: Record<string, NetworkCursorResult>): string | null => {
+    const failed = PROTOCOLS[protocol].deployments
+        .filter(d => cursors[d.key]?.error)
+        .map(d => NETWORKS[d.networkKey].name);
+    return failed.length > 0 ? `Could not load transactions from ${failed.join(', ')}. Please try again.` : null;
+};
+
 export function useTransactions() {
     const { consideredAddresses } = useWallet();
     const isDevelopment = process.env.NODE_ENV === 'development';
@@ -139,6 +148,7 @@ export function useTransactions() {
     const [isAllTransactionsFetched, setIsAllTransactionsFetched] = useState(false);
     const [loadingMore, setLoadingMore] = useState(false);
     const [networkCursors, setNetworkCursors] = useState<Record<string, string>>({});
+    const [networkError, setNetworkError] = useState<string | null>(null);
     const abortControllerRef = useRef<AbortController | null>(null);
     const MAX_EVENTS = 1000;
 
@@ -166,7 +176,7 @@ export function useTransactions() {
     }, []);
 
     // Helper to persist current transactions to cache (including timestamps)
-    const persistToCache = useCallback((events: TransactionEvent[], targetCacheKey: string, fullyLoaded: boolean, cursors: Record<string, string>) => {
+    const persistToCache = useCallback((events: TransactionEvent[], targetCacheKey: string, fullyLoaded: boolean, cursors: Record<string, string>, netError: string | null) => {
         const serializableEvents: CachedData['transactions'] = events.map(event => ({
             ...event,
             blockNumber: event.blockNumber.toString(),
@@ -177,6 +187,7 @@ export function useTransactions() {
             timestamp: Date.now(),
             isAllTransactionsFetched: fullyLoaded,
             networkCursors: cursors,
+            networkError: netError,
         };
         try {
             localStorage.setItem(targetCacheKey, JSON.stringify(cacheData));
@@ -203,12 +214,13 @@ export function useTransactions() {
         setTimestampsFetched(false);
         setIsAllTransactionsFetched(false);
         setNetworkCursors({});
+        setNetworkError(null);
         if (!isDevelopment && activeAddresses.length === 0) return;
 
         const cached = localStorage.getItem(cacheKey);
         if (cached) {
             try {
-                const { transactions: cachedTransactions, timestamp, isAllTransactionsFetched: cachedFullyLoaded, networkCursors: cachedCursors }: CachedData = JSON.parse(cached);
+                const { transactions: cachedTransactions, timestamp, isAllTransactionsFetched: cachedFullyLoaded, networkCursors: cachedCursors, networkError: cachedNetworkError }: CachedData = JSON.parse(cached);
 
                 if (Array.isArray(cachedTransactions)) {
                     const restoredTransactions = cachedTransactions.map(event => ({
@@ -220,6 +232,7 @@ export function useTransactions() {
                     setHasFetched(true);
                     if (cachedFullyLoaded !== undefined) setIsAllTransactionsFetched(cachedFullyLoaded);
                     if (cachedCursors) setNetworkCursors(cachedCursors);
+                    setNetworkError(cachedNetworkError ?? null);
 
                     // If cached data already has timestamps, mark as fetched
                     const hasAllTimestamps = restoredTransactions.length > 0 && restoredTransactions.every(tx => tx.timestamp);
@@ -326,7 +339,7 @@ export function useTransactions() {
                 });
                 
                 // Update cache with timestamps using the addresses that were active at fetch start
-                persistToCache(updatedTransactions, cacheKeyAtStart, isAllTransactionsFetched, networkCursors);
+                persistToCache(updatedTransactions, cacheKeyAtStart, isAllTransactionsFetched, networkCursors, networkError);
                 return updatedTransactions;
             });
             setTimestampsFetched(true);
@@ -335,7 +348,7 @@ export function useTransactions() {
         } finally {
             setFetchingTimestamps(false);
         }
-    }, [timestampsFetched, fetchingTimestamps, transactions, cacheKey, persistToCache, isAllTransactionsFetched, networkCursors]);
+    }, [timestampsFetched, fetchingTimestamps, transactions, cacheKey, persistToCache, isAllTransactionsFetched, networkCursors, networkError]);
 
     // When sort changes to timestamp, auto-fetch timestamps if not already done
     const changeSortBy = useCallback((newSortBy: SortBy) => {
@@ -373,12 +386,12 @@ export function useTransactions() {
                 return tx;
             });
             
-            persistToCache(updatedTransactions, cacheKeyAtStart, isAllTransactionsFetched, networkCursors);
+            persistToCache(updatedTransactions, cacheKeyAtStart, isAllTransactionsFetched, networkCursors, networkError);
             return updatedTransactions;
         });
 
         return withTimestamps;
-    }, [persistToCache, isAllTransactionsFetched, networkCursors]);
+    }, [persistToCache, isAllTransactionsFetched, networkCursors, networkError]);
 
     const changeSortDirection = useCallback((newDir: SortDirection) => {
         setSortDirection(newDir);
@@ -394,6 +407,7 @@ export function useTransactions() {
             setError(null);
             setIsAllTransactionsFetched(false);
             setNetworkCursors({});
+            setNetworkError(null);
             if (!isDevelopment && !requestAddresses) throw new Error('Connect a wallet or add a merchant address to fetch transactions');
 
             if (abortControllerRef.current) {
@@ -430,11 +444,13 @@ export function useTransactions() {
                 newCursors[key] = res.cursor;
             }
             setNetworkCursors(newCursors);
+            const fetchError = getNetworkError(requestProtocol, cursors);
+            setNetworkError(fetchError);
             const allScanned = Object.values(cursors).every(c => c.cursor === '0');
             setIsAllTransactionsFetched(allScanned);
 
             setTimestampsFetched(false);
-            persistToCache(currentEvents, requestCacheKey, allScanned, newCursors);
+            persistToCache(currentEvents, requestCacheKey, allScanned, newCursors, fetchError);
         } catch (err) {
             console.error('Error fetching transactions:', err);
             setError(err instanceof Error ? err.message : 'Failed to fetch transactions');
@@ -485,13 +501,15 @@ export function useTransactions() {
                 newCursors[key] = res.cursor;
             }
             setNetworkCursors(newCursors);
+            const fetchError = getNetworkError(requestProtocol, cursors);
+            setNetworkError(fetchError);
             const allScanned = Object.values(cursors).every(c => c.cursor === '0');
             setIsAllTransactionsFetched(allScanned);
 
             setTimestampsFetched(false);
 
             setTransactions(prev => {
-                persistToCache(prev, requestCacheKey, allScanned, newCursors);
+                persistToCache(prev, requestCacheKey, allScanned, newCursors, fetchError);
                 return prev;
             });
 
@@ -509,6 +527,7 @@ export function useTransactions() {
         setHasFetched(false);
         setIsAllTransactionsFetched(false);
         setNetworkCursors({});
+        setNetworkError(null);
         setCurrentPage(1);
         setTimestampsFetched(false);
     };
@@ -519,6 +538,7 @@ export function useTransactions() {
         paginatedTransactions,
         loading,
         error,
+        networkError,
         hasFetched,
         isAllTransactionsFetched,
         loadingMore,
