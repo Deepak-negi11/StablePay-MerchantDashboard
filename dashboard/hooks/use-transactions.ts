@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import messages from '@/locales/en.json';
 import { parseUnits } from 'viem';
 import { transactionService } from '@/lib/transaction-service';
 import type { TransactionEvent, NetworkCursorResult } from '@/lib/transaction-service';
@@ -127,7 +128,7 @@ export const getNetworkError = (protocol: Protocol, cursors: Record<string, Netw
     const failed = PROTOCOLS[protocol].deployments
         .filter(d => cursors[d.key]?.error)
         .map(d => NETWORKS[d.networkKey].name);
-    return failed.length > 0 ? `Could not load transactions from ${failed.join(', ')}. Please try again.` : null;
+    return failed.length > 0 ? messages.transactions.networkError.replace('{networks}', failed.join(', ')) : null;
 };
 
 export function useTransactions() {
