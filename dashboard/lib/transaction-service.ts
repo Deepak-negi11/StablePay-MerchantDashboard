@@ -172,7 +172,7 @@ export class TransactionService {
             const { client, contractAddress, network, deploymentBlock } = this.resolveDeployment(deployment);
             if (!client) return [];
             const currentBlock = await client.getBlockNumber();
-            const maxBlockRange = BigInt(49999);
+            const maxBlockRange = BigInt(network.maxBlockRange ?? 49999);
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             let allEvents: any[] = [];
 
@@ -220,7 +220,7 @@ export class TransactionService {
     ): Promise<NetworkCursorResult> {
         const { client, contractAddress, network, deploymentBlock } = this.resolveDeployment(deployment);
         const protocolConfig = PROTOCOLS[protocol];
-        const maxBlockRange = BigInt(49999);
+        const maxBlockRange = BigInt(network.maxBlockRange ?? 49999);
         let toBlock = BigInt(0);
         let hasStartBlock = false;
 
