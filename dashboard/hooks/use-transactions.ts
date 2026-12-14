@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import messages from '@/locales/en.json';
 import { parseUnits } from 'viem';
 import { transactionService } from '@/lib/transaction-service';
 import type { TransactionEvent, NetworkCursorResult } from '@/lib/transaction-service';
@@ -128,7 +127,7 @@ export const getNetworkError = (protocol: Protocol, cursors: Record<string, Netw
     const failed = PROTOCOLS[protocol].deployments
         .filter(d => cursors[d.key]?.error)
         .map(d => NETWORKS[d.networkKey].name);
-    return failed.length > 0 ? messages.transactions.networkError.replace('{networks}', failed.join(', ')) : null;
+    return failed.length > 0 ? `Could not load transactions from ${failed.join(', ')}. Please try again.` : null;
 };
 
 export function useTransactions() {
@@ -249,7 +248,7 @@ export function useTransactions() {
         const cached = localStorage.getItem(cacheKey);
         if (cached) {
             try {
-                const { transactions: cachedTransactions, isAllTransactionsFetched: cachedFullyLoaded, networkCursors: cachedCursors, networkError: cachedNetworkError }: CachedData = JSON.parse(cached);
+                const { transactions: cachedTransactions, timestamp, isAllTransactionsFetched: cachedFullyLoaded, networkCursors: cachedCursors, networkError: cachedNetworkError }: CachedData = JSON.parse(cached);
 
                 if (Array.isArray(cachedTransactions)) {
                     const restoredTransactions = cachedTransactions.map(event => ({
@@ -271,7 +270,7 @@ export function useTransactions() {
                 console.warn('Failed to parse cached transactions:', err);
             }
         }
-    }, [activeAddresses.length, addressesKey, cacheKey, isDevelopment]);
+    }, [addressesKey, cacheKey, isDevelopment]);
 
     // Filtered transactions
     const filteredTransactions = useMemo(() => {
@@ -450,6 +449,7 @@ export function useTransactions() {
             abortControllerRef.current = abortController;
 
             let currentEvents: TransactionEvent[] = [];
+            let hitLimit = false;
 
             const cursors = await transactionService.fetchStableCoinPurchasesProgressive(
                 requestProtocol,
@@ -459,6 +459,7 @@ export function useTransactions() {
                     currentEvents = [...currentEvents, ...chunk];
                     if (currentEvents.length >= MAX_EVENTS) {
                         currentEvents = currentEvents.slice(0, MAX_EVENTS);
+                        hitLimit = true;
                         abortController.abort();
                     }
                     setTransactions(currentEvents);
@@ -513,6 +514,7 @@ export function useTransactions() {
             abortControllerRef.current = abortController;
 
             let newEvents: TransactionEvent[] = [];
+            let hitLimit = false;
             const currentTotal = transactions.length;
 
             const cursors = await transactionService.fetchStableCoinPurchasesProgressive(
@@ -523,6 +525,7 @@ export function useTransactions() {
                     newEvents = [...newEvents, ...chunk];
                     if (newEvents.length >= MAX_EVENTS) {
                         newEvents = newEvents.slice(0, MAX_EVENTS);
+                        hitLimit = true;
                         abortController.abort();
                     }
                     setTransactions(prev => [...prev.slice(0, currentTotal), ...newEvents]);

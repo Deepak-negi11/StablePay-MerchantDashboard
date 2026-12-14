@@ -1,5 +1,0 @@
-{
-  "transactions": {
-    "networkError": "Could not load transactions from {networks}. Please try again."
-  }
-}
