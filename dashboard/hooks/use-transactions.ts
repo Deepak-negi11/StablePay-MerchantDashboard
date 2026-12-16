@@ -84,6 +84,25 @@ interface CachedData {
     networkError?: string | null;
 }
 
+// Reads the cached scan for a key with rows restored to their runtime types, or null if there is none
+const readCachedScan = (key: string) => {
+    const cached = localStorage.getItem(key);
+    if (!cached) return null;
+    try {
+        const cacheData: CachedData = JSON.parse(cached);
+        if (!Array.isArray(cacheData.transactions)) return null;
+        const transactions: TransactionEvent[] = cacheData.transactions.map(event => ({
+            ...event,
+            blockNumber: BigInt(event.blockNumber),
+            timestamp: event.timestamp ? new Date(event.timestamp) : undefined,
+        }));
+        return { ...cacheData, transactions };
+    } catch (err) {
+        console.warn('Failed to parse cached transactions:', err);
+        return null;
+    }
+};
+
 export const sortTransactions = (txs: TransactionEvent[], sortBy: SortBy, sortDirection: SortDirection) => {
     const sorted = [...txs];
     const dir = sortDirection === 'asc' ? 1 : -1;
@@ -245,30 +264,18 @@ export function useTransactions() {
         setNetworkError(null);
         if (!isDevelopment && activeAddresses.length === 0) return;
 
-        const cached = localStorage.getItem(cacheKey);
-        if (cached) {
-            try {
-                const { transactions: cachedTransactions, timestamp, isAllTransactionsFetched: cachedFullyLoaded, networkCursors: cachedCursors, networkError: cachedNetworkError }: CachedData = JSON.parse(cached);
+        const cachedScan = readCachedScan(cacheKey);
+        if (cachedScan) {
+            const restoredTransactions = cachedScan.transactions;
+            setTransactions(restoredTransactions);
+            setHasFetched(true);
+            if (cachedScan.isAllTransactionsFetched !== undefined) setIsAllTransactionsFetched(cachedScan.isAllTransactionsFetched);
+            if (cachedScan.networkCursors) setNetworkCursors(cachedScan.networkCursors);
+            setNetworkError(cachedScan.networkError ?? null);
 
-                if (Array.isArray(cachedTransactions)) {
-                    const restoredTransactions = cachedTransactions.map(event => ({
-                        ...event,
-                        blockNumber: BigInt(event.blockNumber),
-                        timestamp: event.timestamp ? new Date(event.timestamp) : undefined,
-                    }));
-                    setTransactions(restoredTransactions);
-                    setHasFetched(true);
-                    if (cachedFullyLoaded !== undefined) setIsAllTransactionsFetched(cachedFullyLoaded);
-                    if (cachedCursors) setNetworkCursors(cachedCursors);
-                    setNetworkError(cachedNetworkError ?? null);
-
-                    // If cached data already has timestamps, mark as fetched
-                    const hasAllTimestamps = restoredTransactions.length > 0 && restoredTransactions.every(tx => tx.timestamp);
-                    if (hasAllTimestamps) setTimestampsFetched(true);
-                }
-            } catch (err) {
-                console.warn('Failed to parse cached transactions:', err);
-            }
+            // If cached data already has timestamps, mark as fetched
+            const hasAllTimestamps = restoredTransactions.length > 0 && restoredTransactions.every(tx => tx.timestamp);
+            if (hasAllTimestamps) setTimestampsFetched(true);
         }
     }, [addressesKey, cacheKey, isDevelopment]);
 
@@ -471,7 +478,21 @@ export function useTransactions() {
 
             if (!isCurrentRequest()) return;
 
-            // The refresh result replaces the old rows even when no chunk arrived
+            const fetchError = getNetworkError(requestProtocol, cursors);
+            // A failed refresh that found nothing shows the last committed scan from the cache instead, and leaves the cache as it was
+            const lastScan = fetchError && currentEvents.length === 0 ? readCachedScan(requestCacheKey) : null;
+            if (lastScan && lastScan.transactions.length > 0) {
+                setTransactions(lastScan.transactions);
+                setHasFetched(true);
+                setNetworkCursors(lastScan.networkCursors ?? {});
+                setIsAllTransactionsFetched(lastScan.isAllTransactionsFetched ?? false);
+                setNetworkError(fetchError);
+                timestampGenRef.current++;
+                setTimestampsFetched(lastScan.transactions.every(tx => tx.timestamp));
+                return;
+            }
+
+            // Otherwise the refresh result replaces the old rows, even when no chunk arrived
             setTransactions(currentEvents);
             setHasFetched(true);
             const newCursors: Record<string, string> = {};
@@ -479,7 +500,6 @@ export function useTransactions() {
                 newCursors[key] = res.cursor;
             }
             setNetworkCursors(newCursors);
-            const fetchError = getNetworkError(requestProtocol, cursors);
             setNetworkError(fetchError);
             const allScanned = Object.values(cursors).every(c => c.cursor === '0');
             setIsAllTransactionsFetched(allScanned);

@@ -421,7 +421,7 @@ export default function TransactionsPage() {
                 ) : transactionStats.total === 0 ? (
                   <tr>
                     <td colSpan={9} className="px-6 py-8 text-center text-muted-foreground">
-                      {!hasFetched ? `Click 'See Transactions' to load ${protocolName} transactions` : `No ${protocolName} StableCoin purchase events found${isAllTransactionsFetched ? '' : ' yet'}`}
+                      {!hasFetched ? `Click 'See Transactions' to load ${protocolName} transactions` : (isAllTransactionsFetched ? `No ${protocolName} StableCoin purchase events found` : `No ${protocolName} StableCoin purchase events found yet`)}
                     </td>
                   </tr>
                 ) : (
